@@ -1,0 +1,458 @@
+name: Build & Release
+
+# Builds AyuGram Extra binaries for Linux x64 and Windows x64, then publishes
+# them to a GitHub release.
+#
+# Triggers:
+#   - push a tag like v7.2.9
+#   - run this workflow manually (Actions -> Build & Release -> Run workflow)
+#
+# Optional credentials (Settings -> Secrets and variables -> Actions), as
+# secrets or repository variables:
+#   TDESKTOP_API_ID    Telegram API id
+#   TDESKTOP_API_HASH  Telegram API hash
+# When unset, the public credentials from docs/building-win.md are used.
+#
+# Optional runner overrides (useful for self-hosted machines):
+#   LINUX_RUNNER    default: ubuntu-latest
+#   WINDOWS_RUNNER  default: windows-2022
+#
+# Windows note: the first run compiles Qt and the other libraries into
+# %USERPROFILE%\TBuild and fills the Actions caches. Later runs on the same
+# branch restore them. Tag runs have their own cache scope, so run the
+# workflow once from the default branch to seed the caches before releasing
+# from tags, or point WINDOWS_RUNNER at a self-hosted machine where
+# %USERPROFILE%\TBuild survives between runs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 7.2.9 or v7.2.9). Empty = read Telegram/build/version'
+        required: false
+        default: ''
+      publish:
+        description: 'Create or update the GitHub release'
+        type: boolean
+        default: true
+      draft:
+        description: 'Create the release as a draft'
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID || vars.TDESKTOP_API_ID || '2040' }}
+  TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH || vars.TDESKTOP_API_HASH || 'b18441a1ff607e10a989891a5462e627' }}
+
+jobs:
+
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: Read version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
+            VERSION="${TAG#v}"
+          else
+            VERSION="${INPUT_VERSION#v}"
+            if [ -z "$VERSION" ]; then
+              VERSION="$(awk '$1 == "AppVersionStr" { print $2; exit }' Telegram/build/version)"
+            fi
+            TAG="v$VERSION"
+          fi
+          if [ -z "$VERSION" ]; then
+            echo "Could not determine the version." >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release $TAG"
+            echo ""
+            echo "Version: \`$VERSION\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  linux:
+    name: Linux x64
+    needs: meta
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Free disk space
+        if: vars.LINUX_RUNNER == ''
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - name: Pull build image
+        run: docker pull ghcr.io/telegramdesktop/tdesktop/centos_env:latest
+
+      - name: Build (Release)
+        run: |
+          docker run --rm \
+            -u "$(id -u)" \
+            -v "$PWD:/usr/src/tdesktop" \
+            -e CONFIG=Release \
+            ghcr.io/telegramdesktop/tdesktop/centos_env:latest \
+            /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
+            -D TDESKTOP_API_ID="$TDESKTOP_API_ID" \
+            -D TDESKTOP_API_HASH="$TDESKTOP_API_HASH" \
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=OFF \
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=OFF
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          BIN=""
+          for name in AyuGram Telegram; do
+            if [ -f "out/Release/$name" ]; then
+              BIN="out/Release/$name"
+              break
+            fi
+          done
+          if [ -z "$BIN" ]; then
+            echo "No executable found in out/Release" >&2
+            ls -la out/Release >&2 || true
+            exit 1
+          fi
+
+          NAME="AyuGramDesktop-${VERSION}-linux-x64"
+          STAGE="dist/$NAME"
+          rm -rf dist
+          mkdir -p "$STAGE"
+
+          cp "$BIN" "$STAGE/$(basename "$BIN")"
+          strip --strip-unneeded "$STAGE/$(basename "$BIN")" 2>/dev/null || true
+          if [ -f out/Release/Updater ]; then
+            cp out/Release/Updater "$STAGE/"
+          fi
+          cp lib/xdg/com.ayugram.desktop.desktop "$STAGE/"
+          cp lib/xdg/com.ayugram.desktop.metainfo.xml "$STAGE/"
+          cp lib/xdg/com.ayugram.desktop.service "$STAGE/"
+          cp LICENSE LEGAL "$STAGE/"
+
+          tar -C dist -cJf "dist/$NAME.tar.xz" "$NAME"
+          rm -rf "$STAGE"
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64
+          path: dist/*.tar.xz
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-deps:
+    name: Windows libraries
+    runs-on: ${{ vars.WINDOWS_RUNNER || 'windows-2022' }}
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: cmd
+    env:
+      GYP_MSVS_OVERRIDE_PATH: 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise'
+      GYP_MSVS_VERSION: '2022'
+    steps:
+      - name: Prepare build folders
+        shell: cmd
+        run: |
+          if not exist "%USERPROFILE%\TBuild\Libraries" mkdir "%USERPROFILE%\TBuild\Libraries"
+          if not exist "%GITHUB_WORKSPACE%\TBuild" mklink /d "%GITHUB_WORKSPACE%\TBuild" "%USERPROFILE%\TBuild"
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+
+      - name: Repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Configure git identity
+        shell: bash
+        run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "CI"
+
+      - name: Compute dependency cache key
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:TBUILD $env:REPO_NAME
+          $files = @(
+            (Join-Path $root 'Telegram\build\prepare\prepare.py'),
+            (Join-Path $root 'Telegram\build\qt_version.py')
+          )
+          $hash = (Get-FileHash -Path $files -Algorithm SHA256 | ForEach-Object Hash) -join ''
+          "DEPS_KEY=Windows-x64-v1-$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        name: Initialize MSVC
+        with:
+          arch: x64
+
+      - name: Configure NuGet
+        shell: cmd
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json || exit 0
+
+      - uses: actions/cache@v6
+        name: Restore ThirdParty cache
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ env.DEPS_KEY }}-thirdparty
+          restore-keys: ${{ env.DEPS_KEY }}-thirdparty-
+
+      - uses: actions/cache@v6
+        name: Restore Libraries cache
+        with:
+          path: ${{ env.TBUILD }}\Libraries
+          key: ${{ env.DEPS_KEY }}-libs
+          restore-keys: ${{ env.DEPS_KEY }}-libs-
+
+      - name: Prepare libraries
+        shell: cmd
+        run: |
+          cd /d "%TBUILD%"
+          %REPO_NAME%\Telegram\build\prepare\win.bat silent
+
+      - name: Trim library debug data
+        shell: cmd
+        run: |
+          cd /d "%TBUILD%"
+          del /S /Q Libraries\*.pdb 2>nul
+          del /S /Q Libraries\*.pch 2>nul
+          del /S /Q Libraries\*.obj 2>nul
+          del /S /Q Libraries\*.ipdb 2>nul
+          del /S /Q Libraries\*.iobj 2>nul
+          exit /b 0
+
+  windows:
+    name: Windows x64
+    needs: [meta, windows-deps]
+    runs-on: ${{ vars.WINDOWS_RUNNER || 'windows-2022' }}
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: cmd
+    env:
+      GYP_MSVS_OVERRIDE_PATH: 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise'
+      GYP_MSVS_VERSION: '2022'
+    steps:
+      - name: Prepare build folders
+        shell: cmd
+        run: |
+          if not exist "%USERPROFILE%\TBuild\Libraries" mkdir "%USERPROFILE%\TBuild\Libraries"
+          if not exist "%GITHUB_WORKSPACE%\TBuild" mklink /d "%GITHUB_WORKSPACE%\TBuild" "%USERPROFILE%\TBuild"
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+
+      - name: Repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Configure git identity
+        shell: bash
+        run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "CI"
+
+      - name: Compute dependency cache key
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:TBUILD $env:REPO_NAME
+          $files = @(
+            (Join-Path $root 'Telegram\build\prepare\prepare.py'),
+            (Join-Path $root 'Telegram\build\qt_version.py')
+          )
+          $hash = (Get-FileHash -Path $files -Algorithm SHA256 | ForEach-Object Hash) -join ''
+          "DEPS_KEY=Windows-x64-v1-$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        name: Initialize MSVC
+        with:
+          arch: x64
+
+      - name: Configure NuGet
+        shell: cmd
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json || exit 0
+
+      - uses: actions/cache@v6
+        name: Restore ThirdParty cache
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ env.DEPS_KEY }}-thirdparty
+          restore-keys: ${{ env.DEPS_KEY }}-thirdparty-
+
+      - uses: actions/cache@v6
+        name: Restore Libraries cache
+        with:
+          path: ${{ env.TBUILD }}\Libraries
+          key: ${{ env.DEPS_KEY }}-libs
+          restore-keys: ${{ env.DEPS_KEY }}-libs-
+
+      - name: Prepare libraries
+        shell: cmd
+        run: |
+          cd /d "%TBUILD%"
+          %REPO_NAME%\Telegram\build\prepare\win.bat silent
+
+      - name: Build (Release)
+        shell: cmd
+        run: |
+          cd /d "%TBUILD%\%REPO_NAME%\Telegram"
+          call configure.bat x64 -D TDESKTOP_API_ID=%TDESKTOP_API_ID% -D TDESKTOP_API_HASH=%TDESKTOP_API_HASH% -D DESKTOP_APP_DISABLE_AUTOUPDATE=OFF -D DESKTOP_APP_DISABLE_CRASH_REPORTS=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build ..\out --config Release --parallel
+          if errorlevel 1 exit /b 1
+
+      - name: Package
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:TBUILD $env:REPO_NAME
+          $rel = Join-Path $root 'out\Release'
+          $exe = @('AyuGram.exe', 'Telegram.exe') |
+            ForEach-Object { Join-Path $rel $_ } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (-not $exe) {
+            Get-ChildItem $rel -ErrorAction SilentlyContinue
+            throw 'Executable not found in out\Release'
+          }
+
+          $folder = "AyuGramDesktop-$env:VERSION-windows-x64"
+          $stage = Join-Path $root (Join-Path 'dist' $folder)
+          Remove-Item (Join-Path $root 'dist') -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item $exe (Join-Path $stage (Split-Path $exe -Leaf))
+          if (Test-Path (Join-Path $rel 'Updater.exe')) {
+            Copy-Item (Join-Path $rel 'Updater.exe') $stage
+          }
+          if (Test-Path (Join-Path $rel 'modules')) {
+            Copy-Item (Join-Path $rel 'modules') $stage -Recurse
+          }
+          foreach ($doc in @('LICENSE', 'LEGAL')) {
+            $src = Join-Path $root $doc
+            if (Test-Path $src) { Copy-Item $src $stage }
+          }
+
+          $zip = Join-Path $root "dist\$folder.zip"
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          if (-not (Test-Path $sevenZip)) {
+            $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+          }
+          Push-Location (Join-Path $root 'dist')
+          try {
+            if ($sevenZip) {
+              & $sevenZip a -mx=9 $zip $folder
+              if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
+            } else {
+              Compress-Archive -Path $folder -DestinationPath $zip
+            }
+          } finally {
+            Pop-Location
+          }
+          Get-ChildItem (Join-Path $root 'dist')
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}\dist\*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish release
+    needs: [meta, linux, windows]
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum *.zip *.tar.xz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            exit 0
+          fi
+
+          EXTRA_ARGS=()
+          if [ "$DRAFT" = "true" ]; then
+            EXTRA_ARGS+=(--draft)
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            EXTRA_ARGS+=(--target "$GITHUB_SHA")
+          fi
+
+          gh release create "$TAG" dist/* \
+            --title "AyuGram Extra $VERSION" \
+            --generate-notes \
+            "${EXTRA_ARGS[@]}"
