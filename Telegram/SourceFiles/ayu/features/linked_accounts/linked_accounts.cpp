@@ -20,6 +20,7 @@
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_thread.h"
+#include "data/data_types.h"
 #include "data/data_user.h"
 #include "dialogs/dialogs_key.h"
 #include "history/history.h"
@@ -35,6 +36,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <functional>
 
 namespace LinkedAccounts {
 namespace {
@@ -50,7 +52,7 @@ struct LinkRecord {
 	QString title;
 };
 
-struct ActiveLink {
+struct ActiveLink : public base::has_weak_ptr {
 	ActiveLink(
 		LinkRecord record,
 		not_null<Main::Session*> owner,
@@ -74,6 +76,8 @@ struct ActiveLink {
 	not_null<History*> fakeHistory;
 	not_null<PeerData*> sourcePeer;
 	MsgId nextFakeId = MsgId(1);
+	bool backfilling = false;
+	std::vector<FullMsgId> pending;
 	std::map<FullMsgId, FullMsgId> mirrored;
 	std::map<PeerId, PeerId> senders;
 	rpl::lifetime lifetime;
@@ -85,6 +89,8 @@ rpl::lifetime _domainLifetime;
 rpl::lifetime _sessionsLifetime;
 uint64 _nextFakeBare = 0x0000FF0000000001ULL;
 uint64 _nextSenderBare = 0x0000FF0200000001ULL;
+constexpr auto kBackfillPages = 5;
+constexpr auto kBackfillLimit = 100;
 
 [[nodiscard]] QString LinksPath() {
 	return cWorkingDir() + u"tdata/ayu_linked_accounts.json"_q;
@@ -265,8 +271,15 @@ void RenameFake(ActiveLink *state) {
 	return id;
 }
 
-void MirrorItem(ActiveLink *state, not_null<HistoryItem*> item) {
+void MirrorItem(
+		ActiveLink *state,
+		not_null<HistoryItem*> item,
+		bool backfill = false) {
 	if (!item->isRegular()) {
+		return;
+	}
+	if (!backfill && state->backfilling) {
+		state->pending.push_back(item->fullId());
 		return;
 	}
 	if (state->mirrored.contains(item->fullId())) {
@@ -281,7 +294,10 @@ void MirrorItem(ActiveLink *state, not_null<HistoryItem*> item) {
 		: state->fakeHistory->peer->id;
 	const auto id = state->nextFakeId++;
 	const auto media = item->media();
-	if (media && !media->webpage() && (media->photo() || media->document())) {
+	if (!backfill
+		&& media
+		&& !media->webpage()
+		&& (media->photo() || media->document())) {
 		auto fields = HistoryItemCommonFields();
 		fields.id = state->owner->data().nextLocalMessageId();
 		fields.flags = MessageFlag::HasFromId
@@ -355,8 +371,10 @@ void MirrorItem(ActiveLink *state, not_null<HistoryItem*> item) {
 	const auto fake = state->fakeHistory->addNewMessage(
 		id,
 		message,
-		MessageFlags(MessageFlag::ClientSideUnread),
-		NewMessageType::Unread);
+		backfill
+			? MessageFlags()
+			: MessageFlags(MessageFlag::ClientSideUnread),
+		backfill ? NewMessageType::Last : NewMessageType::Unread);
 	state->mirrored.emplace(item->fullId(), fake->fullId());
 	state->owner->data().sendHistoryChangeNotifications();
 }
@@ -433,6 +451,122 @@ void StartMirroring(ActiveLink *state) {
 
 void ClearFakeHistory(not_null<Main::Session*> owner, PeerId fakePeer);
 
+struct BackfillData {
+	base::weak_ptr<ActiveLink> link;
+	std::vector<FullMsgId> collected;
+	int pages = 0;
+	bool finished = false;
+	std::function<void(MsgId)> next;
+	std::function<void()> finish;
+};
+
+void Backfill(ActiveLink *state) {
+	if (state->backfilling) {
+		return;
+	}
+	state->backfilling = true;
+	const auto data = std::make_shared<BackfillData>();
+	data->link = base::make_weak(state);
+	data->finish = [data] {
+		if (data->finished) {
+			return;
+		}
+		data->finished = true;
+		if (const auto state = data->link.get()) {
+			state->backfilling = false;
+			auto ids = std::move(data->collected);
+			std::sort(ids.begin(), ids.end(), [](const FullMsgId &a, const FullMsgId &b) {
+				return a.msg < b.msg;
+			});
+			ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+			for (const auto &id : ids) {
+				if (const auto item = state->source->data().message(id)) {
+					MirrorItem(state, item, true);
+				}
+			}
+			auto pending = std::move(state->pending);
+			state->pending.clear();
+			std::sort(pending.begin(), pending.end(), [](const FullMsgId &a, const FullMsgId &b) {
+				return a.msg < b.msg;
+			});
+			for (const auto &id : pending) {
+				if (const auto item = state->source->data().message(id)) {
+					MirrorItem(state, item);
+				}
+			}
+			state->fakeHistory->setUnreadCount(0);
+			state->owner->data().sendHistoryChangeNotifications();
+		}
+		data->next = nullptr;
+	};
+	data->next = [data](MsgId offset) {
+		const auto state = data->link.get();
+		if (!state || data->finished) {
+			return;
+		} else if (data->pages >= kBackfillPages) {
+			data->finish();
+			return;
+		}
+		state->source->api().request(MTPmessages_GetHistory(
+			state->sourcePeer->input(),
+			MTP_int(int(offset.bare)),
+			MTP_int(0), // offset_date
+			MTP_int(0), // add_offset
+			MTP_int(kBackfillLimit),
+			MTP_int(0), // max_id
+			MTP_int(0), // min_id
+			MTP_long(0) // hash
+		)).done([data, offset](const MTPmessages_Messages &result) {
+			const auto state = data->link.get();
+			if (!state || data->finished) {
+				return;
+			}
+			const auto handle = [&](auto &messages) {
+				state->source->data().processUsers(messages.vusers());
+				state->source->data().processChats(messages.vchats());
+				return &messages.vmessages().v;
+			};
+			const auto list = result.match([&](
+					const MTPDmessages_messages &data) {
+				return handle(data);
+			}, [&](const MTPDmessages_messagesSlice &data) {
+				return handle(data);
+			}, [&](const MTPDmessages_channelMessages &data) {
+				return handle(data);
+			}, [&](const MTPDmessages_messagesNotModified &) {
+				return (const QVector<MTPMessage>*)nullptr;
+			});
+			if (!list || list->isEmpty()) {
+				data->finish();
+				return;
+			}
+			state->source->data().processMessages(
+				*list,
+				NewMessageType::Existing);
+			for (const auto &message : *list) {
+				const auto id = IdFromMessage(message);
+				if (const auto item = state->source->data().message(
+						state->sourcePeer,
+						id)) {
+					data->collected.push_back(item->fullId());
+				}
+			}
+			++data->pages;
+			const auto oldest = IdFromMessage(list->back());
+			if (list->size() == kBackfillLimit
+				&& oldest.bare > 1
+				&& oldest != offset) {
+				data->next(oldest);
+			} else {
+				data->finish();
+			}
+		}).fail([data] {
+			data->finish();
+		}).send();
+	};
+	data->next(MsgId(0));
+}
+
 void Rebuild() {
 	for (const auto &state : _active) {
 		const auto owner = FindSession(state->record.owner);
@@ -475,7 +609,9 @@ void Rebuild() {
 		StartMirroring(state.get());
 
 		const auto sourceHistory = sourceStrong->data().history(sourcePeer);
-		if (const auto last = sourceHistory->lastMessage()) {
+		if (!fakeHistory->lastMessage()) {
+			Backfill(state.get());
+		} else if (const auto last = sourceHistory->lastMessage()) {
 			const auto fakeLast = fakeHistory->lastMessage();
 			if (last->isRegular()
 				&& (!fakeLast || last->date() > fakeLast->date())) {

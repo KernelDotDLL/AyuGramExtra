@@ -16,6 +16,7 @@
 #include "ayu/ui/settings/settings_filters.h"
 #include "ayu/ui/settings/settings_general.h"
 #include "ayu/ui/settings/settings_other.h"
+#include "ayu/features/user_lookup/user_lookup.h"
 #include "core/version.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common.h"
@@ -70,7 +71,7 @@ void BuildVersionInfo(SectionBuilder &builder) {
 			.widget = object_ptr<Ui::FlatLabel>(
 				ctx.container,
 				rpl::single(
-					QString("AyuGram Desktop v")
+					QString("AyuGramExtra Desktop v")
 					+ QString::fromLatin1(AppVersionStr)),
 				st::boxTitle),
 			.align = style::al_top,
@@ -88,6 +89,18 @@ void BuildVersionInfo(SectionBuilder &builder) {
 			.align = style::al_top,
 		};
 	});
+
+	builder.addSkip();
+
+	builder.add([](const WidgetContext &ctx) -> SectionBuilder::WidgetToAdd {
+		return {
+			.widget = object_ptr<Ui::FlatLabel>(
+				ctx.container,
+				tr::ayu_SettingsWatermark(),
+				st::centeredBoxLabel),
+			.align = style::al_top,
+		};
+	});
 }
 
 void BuildCategories(SectionBuilder &builder) {
@@ -101,7 +114,7 @@ void BuildCategories(SectionBuilder &builder) {
 	builder.addSubsectionTitle(tr::ayu_CategoriesHeader());
 
 	builder.addSectionButton({
-		.title = rpl::single(QString("AyuGram")),
+		.title = rpl::single(QString("AyuGramExtra")),
 		.targetSection = AyuGhost::Id(),
 		.icon = { &st::menuIconGroupReactions },
 	});
@@ -181,6 +194,14 @@ void BuildLinks(SectionBuilder &builder) {
 		.onClick = [=] {
 			QDesktopServices::openUrl(
 				QString("https://docs.ayugram.one"));
+		},
+	});
+	builder.addButton({
+		.id = u"ayu/userLookup"_q,
+		.title = tr::ayu_UserLookupButton(),
+		.icon = { &st::menuIconInfo },
+		.onClick = [=] {
+			UserLookup::Show(controller);
 		},
 	});
 
