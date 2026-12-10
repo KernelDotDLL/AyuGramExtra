@@ -118,8 +118,42 @@ jobs:
           docker-images: true
           swap-storage: false
 
-      - name: Pull build image
-        run: docker pull ghcr.io/telegramdesktop/tdesktop/centos_env:latest
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Restore build image cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/.buildx-cache
+          key: ${{ runner.OS }}-centos-env-${{ hashFiles('Telegram/build/docker/centos_env/**') }}
+          restore-keys: ${{ runner.OS }}-centos-env-
+
+      - name: Install poetry
+        run: |
+          curl -sSL https://install.python-poetry.org | python3 -
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Generate build image Dockerfile
+        working-directory: Telegram/build/docker/centos_env
+        run: |
+          set -euo pipefail
+          poetry install
+          DEBUG= LTO= poetry run gen_dockerfile > Dockerfile
+          rm -rf __pycache__
+
+      - name: Build build image
+        uses: docker/build-push-action@v7
+        with:
+          context: Telegram/build/docker/centos_env
+          load: true
+          tags: tdesktop:centos_env
+          cache-from: type=local,src=${{ runner.temp }}/.buildx-cache
+          cache-to: type=local,dest=${{ runner.temp }}/.buildx-cache-new,mode=max
+
+      - name: Move build image cache
+        run: |
+          rm -rf "${{ runner.temp }}/.buildx-cache"
+          mv "${{ runner.temp }}/.buildx-cache-new" "${{ runner.temp }}/.buildx-cache"
 
       - name: Build (Release)
         run: |
@@ -127,7 +161,7 @@ jobs:
             -u "$(id -u)" \
             -v "$PWD:/usr/src/tdesktop" \
             -e CONFIG=Release \
-            ghcr.io/telegramdesktop/tdesktop/centos_env:latest \
+            tdesktop:centos_env \
             /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
             -D TDESKTOP_API_ID="$TDESKTOP_API_ID" \
             -D TDESKTOP_API_HASH="$TDESKTOP_API_HASH" \
@@ -212,6 +246,24 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global user.name "CI"
 
+      - name: Patch prepare.py for current MSYS2 packages
+        shell: pwsh
+        run: |
+          $prepare = Join-Path $env:TBUILD (Join-Path $env:REPO_NAME 'Telegram\build\prepare\prepare.py')
+          $text = Get-Content -Path $prepare -Raw
+          if (-not $text.Contains('mingw-w64-x86_64-diffutils')) {
+            throw "mingw-w64-x86_64-diffutils not found in $prepare"
+          }
+          $text = $text.Replace('mingw-w64-x86_64-diffutils', 'diffutils')
+          if ($text.Contains('mingw-w64-x86_64-diffutils')) {
+            throw "Failed to rewrite mingw-w64-x86_64-diffutils in $prepare"
+          }
+          if ($text -notmatch '(?m)^[ \t]*diffutils[ \t]+\^') {
+            throw "Patched diffutils package line not found in $prepare"
+          }
+          Set-Content -Path $prepare -Value $text -NoNewline -Encoding utf8NoBOM
+          Select-String -Path $prepare -Pattern '^[ \t]*diffutils[ \t]+\^'
+
       - name: Compute dependency cache key
         shell: pwsh
         run: |
@@ -221,7 +273,7 @@ jobs:
             (Join-Path $root 'Telegram\build\qt_version.py')
           )
           $hash = (Get-FileHash -Path $files -Algorithm SHA256 | ForEach-Object Hash) -join ''
-          "DEPS_KEY=Windows-x64-v1-$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DEPS_KEY=Windows-x64-v2-$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - uses: ilammy/msvc-dev-cmd@v1
         name: Initialize MSVC
@@ -300,6 +352,24 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global user.name "CI"
 
+      - name: Patch prepare.py for current MSYS2 packages
+        shell: pwsh
+        run: |
+          $prepare = Join-Path $env:TBUILD (Join-Path $env:REPO_NAME 'Telegram\build\prepare\prepare.py')
+          $text = Get-Content -Path $prepare -Raw
+          if (-not $text.Contains('mingw-w64-x86_64-diffutils')) {
+            throw "mingw-w64-x86_64-diffutils not found in $prepare"
+          }
+          $text = $text.Replace('mingw-w64-x86_64-diffutils', 'diffutils')
+          if ($text.Contains('mingw-w64-x86_64-diffutils')) {
+            throw "Failed to rewrite mingw-w64-x86_64-diffutils in $prepare"
+          }
+          if ($text -notmatch '(?m)^[ \t]*diffutils[ \t]+\^') {
+            throw "Patched diffutils package line not found in $prepare"
+          }
+          Set-Content -Path $prepare -Value $text -NoNewline -Encoding utf8NoBOM
+          Select-String -Path $prepare -Pattern '^[ \t]*diffutils[ \t]+\^'
+
       - name: Compute dependency cache key
         shell: pwsh
         run: |
@@ -309,7 +379,7 @@ jobs:
             (Join-Path $root 'Telegram\build\qt_version.py')
           )
           $hash = (Get-FileHash -Path $files -Algorithm SHA256 | ForEach-Object Hash) -join ''
-          "DEPS_KEY=Windows-x64-v1-$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DEPS_KEY=Windows-x64-v2-$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - uses: ilammy/msvc-dev-cmd@v1
         name: Initialize MSVC
