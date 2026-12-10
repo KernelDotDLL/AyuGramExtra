@@ -1,0 +1,75 @@
+name: Build centos_env image
+
+# Builds the Rocky Linux 8 build environment from this repo and publishes it to
+# GHCR. The release workflow pulls this image; if the pull fails it falls back
+# to building the image inline.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Telegram/build/docker/centos_env/**'
+  schedule:
+    - cron: '0 4 * * 1'
+
+concurrency:
+  group: centos-env-image
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    name: Publish centos_env
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        if: vars.LINUX_RUNNER == ''
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - name: Install poetry
+        run: |
+          curl -sSL https://install.python-poetry.org | python3 -
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Generate build image Dockerfile
+        working-directory: Telegram/build/docker/centos_env
+        run: |
+          set -euo pipefail
+          poetry install
+          DEBUG= LTO= poetry run gen_dockerfile > Dockerfile.new
+          mv Dockerfile.new Dockerfile
+          rm -rf __pycache__
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Resolve image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/centos_env:latest" >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: Telegram/build/docker/centos_env
+          push: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

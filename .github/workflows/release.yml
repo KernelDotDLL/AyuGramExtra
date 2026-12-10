@@ -100,6 +100,9 @@ jobs:
     needs: meta
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -121,7 +124,25 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Pull build image
+        id: pull-image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/centos_env:latest"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin \
+            || echo "::warning::GHCR login failed"
+          if docker pull "$image"; then
+            docker tag "$image" tdesktop:centos_env
+            echo "pulled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pulled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Restore build image cache
+        if: steps.pull-image.outputs.pulled != 'true'
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/.buildx-cache
@@ -129,11 +150,13 @@ jobs:
           restore-keys: ${{ runner.OS }}-centos-env-
 
       - name: Install poetry
+        if: steps.pull-image.outputs.pulled != 'true'
         run: |
           curl -sSL https://install.python-poetry.org | python3 -
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Generate build image Dockerfile
+        if: steps.pull-image.outputs.pulled != 'true'
         working-directory: Telegram/build/docker/centos_env
         run: |
           set -euo pipefail
@@ -143,6 +166,7 @@ jobs:
           rm -rf __pycache__
 
       - name: Build build image
+        if: steps.pull-image.outputs.pulled != 'true'
         uses: docker/build-push-action@v7
         with:
           context: Telegram/build/docker/centos_env
@@ -152,6 +176,7 @@ jobs:
           cache-to: type=local,dest=${{ runner.temp }}/.buildx-cache-new,mode=max
 
       - name: Move build image cache
+        if: steps.pull-image.outputs.pulled != 'true'
         run: |
           rm -rf "${{ runner.temp }}/.buildx-cache"
           mv "${{ runner.temp }}/.buildx-cache-new" "${{ runner.temp }}/.buildx-cache"
