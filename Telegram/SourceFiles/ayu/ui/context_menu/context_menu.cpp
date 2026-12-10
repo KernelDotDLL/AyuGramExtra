@@ -382,17 +382,18 @@ void AddLinkedAccountsAction(PeerData *peerData,
 					source,
 					peerData);
 				const auto name = owner->user()->name();
-				addAction(
-					linked
-						? tr::ayu_UnlinkFromAccount(
-							tr::now,
-							lt_account,
-							name)
-						: tr::ayu_LinkToAccount(
-							tr::now,
-							lt_account,
-							name),
-					[=] {
+				const auto text = linked
+					? tr::ayu_UnlinkFromAccount(
+						tr::now,
+						lt_account,
+						name)
+					: tr::ayu_LinkToAccount(
+						tr::now,
+						lt_account,
+						name);
+				addAction({
+					.text = text,
+					.handler = [=] {
 						if (linked) {
 							LinkedAccounts::UnlinkFrom(
 								owner,
@@ -404,7 +405,8 @@ void AddLinkedAccountsAction(PeerData *peerData,
 								source,
 								peerData);
 						}
-					});
+					},
+				});
 			}
 		},
 	});
