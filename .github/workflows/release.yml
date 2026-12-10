@@ -124,6 +124,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Prepare ccache
+        run: mkdir -p "$RUNNER_TEMP/ccache"
+
+      - name: Restore ccache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: linux-ccache-${{ hashFiles('Telegram/build/docker/centos_env/**') }}-${{ github.sha }}
+          restore-keys: |
+            linux-ccache-${{ hashFiles('Telegram/build/docker/centos_env/**') }}-
+            linux-ccache-
+
       - name: Pull build image
         id: pull-image
         env:
@@ -186,7 +198,11 @@ jobs:
           docker run --rm \
             -u "$(id -u)" \
             -v "$PWD:/usr/src/tdesktop" \
+            -v "$RUNNER_TEMP/ccache:/var/cache/ccache" \
             -e CONFIG=Release \
+            -e CCACHE_DIR=/var/cache/ccache \
+            -e CCACHE_BASEDIR=/usr/src/tdesktop \
+            -e CCACHE_MAXSIZE=4G \
             tdesktop:centos_env \
             /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
             -D TDESKTOP_API_ID="$TDESKTOP_API_ID" \
@@ -194,6 +210,13 @@ jobs:
             -D Python3_EXECUTABLE=/usr/bin/python3.11 \
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=OFF \
             -D DESKTOP_APP_DISABLE_CRASH_REPORTS=OFF
+
+      - name: Ccache stats
+        if: always()
+        run: |
+          docker run --rm -u "$(id -u)" \
+            -v "$RUNNER_TEMP/ccache:/var/cache/ccache" \
+            tdesktop:centos_env ccache --show-stats || true
 
       - name: Package
         env:
