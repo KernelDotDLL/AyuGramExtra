@@ -53,6 +53,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/features/filters/filters_controller.h"
+#include "ayu/features/linked_accounts/linked_accounts.h"
 #include "styles/style_ayu_icons.h"
 
 
@@ -494,6 +495,11 @@ void PaintRow(
 		p.translate(swipeMirrored ? swipeTranslation : -swipeTranslation, 0);
 	}
 	p.fillRect(geometry, bg);
+	if (history && LinkedAccounts::IsLinkedHistory(history)) {
+		p.fillRect(geometry, LinkedAccounts::RowTint(
+			context.active,
+			context.selected));
+	}
 	if (!(flags & Flag::TopicJumpRipple)) {
 		auto ripple = context.active
 			? st::dialogsRippleBgActive

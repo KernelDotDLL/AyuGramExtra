@@ -113,6 +113,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ayu_worker.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "ayu/features/forward/ayu_forward.h"
+#include "ayu/features/event_log/event_log.h"
+#include "ayu/features/linked_accounts/linked_accounts.h"
 
 
 namespace {
@@ -543,6 +545,7 @@ void ApiWrap::sendMessageFail(
 		not_null<PeerData*> peer,
 		uint64 randomId,
 		FullMsgId itemId) {
+	EventLog::ObserveSendFailure(peer, error);
 	const auto show = ShowForPeer(peer);
 	const auto paidStarsPrefix = u"ALLOW_PAYMENT_REQUIRED_"_q;
 	if (show && error == u"PEER_FLOOD"_q) {
@@ -1997,6 +2000,10 @@ void ApiWrap::joinChannel(not_null<ChannelData*> channel) {
 }
 
 void ApiWrap::leaveChannel(not_null<ChannelData*> channel) {
+	if (LinkedAccounts::IsLinkedPeer(channel)
+		|| EventLog::IsLogPeer(channel)) {
+		return;
+	}
 	if (!channel->amIn()) {
 		session().changes().peerUpdated(
 			channel,
@@ -2235,6 +2242,10 @@ void ApiWrap::clearHistory(not_null<PeerData*> peer, bool revoke) {
 }
 
 void ApiWrap::deleteConversation(not_null<PeerData*> peer, bool revoke) {
+	if (LinkedAccounts::IsLinkedPeer(peer)
+		|| EventLog::IsLogPeer(peer)) {
+		return;
+	}
 	if (const auto chat = peer->asChat()) {
 		request(MTPmessages_DeleteChatUser(
 			MTP_flags(0),
@@ -2263,6 +2274,10 @@ void ApiWrap::deleteHistory(
 		bool justClear,
 		bool revoke,
 		int retries) {
+	if (LinkedAccounts::IsLinkedPeer(peer)
+		|| EventLog::IsLogPeer(peer)) {
+		return;
+	}
 	auto deleteTillId = MsgId(0);
 	const auto history = _session->data().history(peer);
 	if (justClear) {
@@ -3650,6 +3665,10 @@ void ApiWrap::requestHistory(
 		not_null<History*> history,
 		MsgId messageId,
 		SliceType slice) {
+	if (LinkedAccounts::IsLinkedHistory(history)
+		|| EventLog::IsLogHistory(history)) {
+		return;
+	}
 	const auto peer = history->peer;
 	const auto key = HistoryRequest{
 		peer,
@@ -4195,6 +4214,13 @@ void ApiWrap::sendSharedContact(
 		UserId userId,
 		const SendAction &action,
 		Fn<void(bool)> done) {
+	if (LinkedAccounts::IsLinkedHistory(action.history)
+		|| EventLog::IsLogHistory(action.history)) {
+		if (done) {
+			done(false);
+		}
+		return;
+	}
 	sendAction(action);
 
 	const auto history = action.history;
@@ -4253,6 +4279,10 @@ void ApiWrap::sendVoiceMessage(
 		crl::time duration,
 		bool video,
 		const SendAction &action) {
+	if (LinkedAccounts::IsLinkedHistory(action.history)
+		|| EventLog::IsLogHistory(action.history)) {
+		return;
+	}
 	auto scheduledAction = action;
 	applyGhostScheduling(scheduledAction, QString(), 17);
 	const auto caption = TextWithTags();
@@ -4274,6 +4304,10 @@ void ApiWrap::editMedia(
 		SendMediaType type,
 		TextWithTags &&caption,
 		const SendAction &action) {
+	if (LinkedAccounts::IsLinkedHistory(action.history)
+		|| EventLog::IsLogHistory(action.history)) {
+		return;
+	}
 	if (list.files.empty()) return;
 
 	auto &file = list.files.front();
@@ -4332,6 +4366,16 @@ void ApiWrap::sendFiles(
 		SendMediaType type,
 		std::shared_ptr<SendingAlbum> album,
 		SendAction action) {
+	if (EventLog::IsLogHistory(action.history)) {
+		return;
+	} else if (LinkedAccounts::IsLinkedHistory(action.history)) {
+		LinkedAccounts::ForwardFiles(
+			std::move(list),
+			type,
+			std::move(album),
+			action);
+		return;
+	}
 	const auto &ephemeral = _session->ephemeralMessages();
 	if (album && !ephemeral.isEphemeralBotReply(action.replyTo.messageId)) {
 		const auto peer = action.history->peer;
@@ -4419,6 +4463,10 @@ void ApiWrap::sendFile(
 		const QByteArray &fileContent,
 		SendMediaType type,
 		const SendAction &action) {
+	if (LinkedAccounts::IsLinkedHistory(action.history)
+		|| EventLog::IsLogHistory(action.history)) {
+		return;
+	}
 	const auto to = FileLoadTaskOptions(action);
 	auto caption = TextWithTags();
 	const auto spoiler = false;
@@ -4443,6 +4491,11 @@ void ApiWrap::sendUploadedPhoto(
 		Api::RemoteFileInfo info,
 		Api::SendOptions options) {
 	if (const auto item = _session->data().message(localId)) {
+		if (LinkedAccounts::IsLinkedPeer(item->history()->peer)
+			|| EventLog::IsLogPeer(item->history()->peer)) {
+			cancelLocalItem(item);
+			return;
+		}
 		const auto media = Api::PrepareUploadedPhoto(item, std::move(info));
 		if (const auto groupId = item->groupId()) {
 			uploadAlbumMedia(item, groupId, media);
@@ -4457,6 +4510,11 @@ void ApiWrap::sendUploadedDocument(
 		Api::RemoteFileInfo info,
 		Api::SendOptions options) {
 	if (const auto item = _session->data().message(localId)) {
+		if (LinkedAccounts::IsLinkedPeer(item->history()->peer)
+			|| EventLog::IsLogPeer(item->history()->peer)) {
+			cancelLocalItem(item);
+			return;
+		}
 		if (!item->media() || !item->media()->document()) {
 			return;
 		}
@@ -4502,6 +4560,10 @@ void ApiWrap::sendRichMessage(
 		std::shared_ptr<const Iv::RichPage> page,
 		const MTPInputRichMessage &richMessage,
 		SendAction action) {
+	if (LinkedAccounts::IsLinkedHistory(action.history)
+		|| EventLog::IsLogHistory(action.history)) {
+		return;
+	}
 	Expects(page != nullptr);
 
 	const auto history = action.history;
@@ -4565,6 +4627,10 @@ void ApiWrap::sendRichMessage(
 		not_null<HistoryItem*> item,
 		const MTPInputRichMessage &richMessage,
 		SendAction action) {
+	if (LinkedAccounts::IsLinkedHistory(item->history())
+		|| EventLog::IsLogHistory(item->history())) {
+		return;
+	}
 	Expects(item->history() == action.history);
 
 	action.generateLocal = true;
@@ -4759,6 +4825,11 @@ void ApiWrap::sendRichMessage(
 void ApiWrap::sendMessage(
 		MessageToSend &&message,
 		std::optional<MsgId> localMessageId) {
+	if (LinkedAccounts::TrySend(message)) {
+		return;
+	} else if (EventLog::IsLogHistory(message.action.history)) {
+		return;
+	}
 	applyGhostScheduling(message.action, message.textWithTags.text);
 	const auto clearReplyTo = prependPseudoReply(message);
 
@@ -5138,6 +5209,13 @@ void ApiWrap::sendInlineResult(
 		SendAction action,
 		std::optional<MsgId> localMessageId,
 		Fn<void(bool)> done) {
+	if (LinkedAccounts::IsLinkedHistory(action.history)
+		|| EventLog::IsLogHistory(action.history)) {
+		if (done) {
+			done(false);
+		}
+		return;
+	}
 	StripEphemeralReply(_session, action.replyTo);
 	sendAction(action);
 

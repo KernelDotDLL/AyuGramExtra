@@ -17,6 +17,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/features/event_log/event_log.h"
+#include "ayu/features/linked_accounts/linked_accounts.h"
 
 
 namespace Api {
@@ -113,6 +115,10 @@ bool SendProgressManager::updated(const Key &key, bool doing) {
 }
 
 void SendProgressManager::send(const Key &key, int progress) {
+	if (LinkedAccounts::IsLinkedHistory(key.history)
+		|| EventLog::IsLogHistory(key.history)) {
+		return;
+	}
 	if (skipRequest(key)) {
 		return;
 	}

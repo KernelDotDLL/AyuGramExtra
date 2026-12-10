@@ -38,6 +38,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_worker.h"
 #include "ayu/data/messages_storage.h"
+#include "ayu/features/event_log/event_log.h"
+#include "ayu/features/linked_accounts/linked_accounts.h"
 #include "ayu/utils/telegram_helpers.h"
 
 
@@ -258,6 +260,16 @@ void Histories::readInboxTill(
 		not_null<History*> history,
 		MsgId tillId,
 		bool force) {
+	if (LinkedAccounts::IsLinkedHistory(history)
+		|| EventLog::IsLogHistory(history)) {
+		Core::App().notifications().clearIncomingFromHistory(history);
+		if (tillId) {
+			history->setInboxReadTill(tillId);
+		}
+		history->setUnreadCount(0);
+		history->updateChatListEntry();
+		return;
+	}
 	Expects(IsServerMsgId(tillId) || (!tillId && !force));
 
 	DEBUG_LOG(("Reading: readInboxTill %1, force %2."

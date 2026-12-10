@@ -14,6 +14,8 @@
 #include "ayu/ayu_state.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/filters/filters_controller.h"
+#include "ayu/features/event_log/event_log.h"
+#include "ayu/features/linked_accounts/linked_accounts.h"
 #include "ayu/features/forward/ayu_forward.h"
 #include "ayu/features/forward/ayu_forward_rich.h"
 #include "ayu/ui/context_menu/menu_item_subtext.h"
@@ -23,6 +25,7 @@
 #include "ayu/utils/qt_key_modifiers_extended.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "base/call_delayed.h"
+#include "base/weak_ptr.h"
 #include "base/random.h"
 #include "base/unixtime.h"
 #include "core/mime_type.h"
@@ -36,6 +39,8 @@
 #include "history/history_item_components.h"
 #include "history/view/history_view_context_menu.h"
 #include "history/view/history_view_element.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "main/session/send_as_peers.h"
 #include "styles/style_ayu_icons.h"
@@ -319,6 +324,87 @@ void AddAyuGramActions(PeerData *peerData,
 					.icon = &st::menuIconClearAttention,
 					.isAttention = true,
 				});
+			}
+		},
+	});
+}
+
+void AddLinkedAccountsAction(PeerData *peerData,
+							 [[maybe_unused]] Data::Thread *thread,
+							 not_null<Window::SessionController*> sessionController,
+							 const Window::PeerMenuCallback &addCallback) {
+	if (!peerData || EventLog::IsLogPeer(peerData)) {
+		return;
+	}
+
+	if (LinkedAccounts::IsLinkedPeer(peerData)) {
+		addCallback(
+			tr::ayu_UnlinkLinkedChat(tr::now),
+			[=] { LinkedAccounts::UnlinkFake(peerData); },
+			&st::menuIconClearAttention);
+		return;
+	}
+
+	auto targets = std::vector<base::weak_ptr<Main::Account>>();
+	const auto &domain = sessionController->session().domain();
+	for (const auto &account : domain.orderedAccounts()) {
+		if (account.get() == &sessionController->session().account()) {
+			continue;
+		} else if (!account->sessionExists()) {
+			continue;
+		}
+		targets.push_back(base::make_weak(account));
+	}
+	if (targets.empty()) {
+		return;
+	}
+
+	const auto weakController = base::make_weak(sessionController);
+	addCallback(Window::PeerMenuCallback::Args{
+		.text = tr::ayu_LinkedAccount(tr::now),
+		.handler = nullptr,
+		.icon = &st::menuIconGroupReactions,
+		.fillSubmenu = [=](not_null<Ui::PopupMenu*> menu) {
+			const auto controller = weakController.get();
+			if (!controller) {
+				return;
+			}
+			const auto addAction = Ui::Menu::CreateAddActionCallback(menu);
+			for (const auto &weakAccount : targets) {
+				const auto account = weakAccount.get();
+				if (!account || !account->sessionExists()) {
+					continue;
+				}
+				const auto owner = &account->session();
+				const auto source = &controller->session();
+				const auto linked = LinkedAccounts::IsLinkedTo(
+					owner,
+					source,
+					peerData);
+				const auto name = owner->user()->name();
+				addAction(
+					linked
+						? tr::ayu_UnlinkFromAccount(
+							tr::now,
+							lt_account,
+							name)
+						: tr::ayu_LinkToAccount(
+							tr::now,
+							lt_account,
+							name),
+					[=] {
+						if (linked) {
+							LinkedAccounts::UnlinkFrom(
+								owner,
+								source,
+								peerData);
+						} else {
+							LinkedAccounts::LinkTo(
+								owner,
+								source,
+								peerData);
+						}
+					});
 			}
 		},
 	});

@@ -231,6 +231,10 @@ set(ayugram_files
         ayu/features/forward/ayu_sync.h
         ayu/features/translator/ayu_translator.cpp
         ayu/features/translator/ayu_translator.h
+        ayu/features/linked_accounts/linked_accounts.cpp
+        ayu/features/linked_accounts/linked_accounts.h
+        ayu/features/event_log/event_log.cpp
+        ayu/features/event_log/event_log.h
         ayu/features/translator/ayu_translate_provider.cpp
         ayu/features/translator/ayu_translate_provider.h
         ayu/features/translator/html_parser.cpp
