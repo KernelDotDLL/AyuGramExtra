@@ -446,32 +446,32 @@ void Baseline(AccountState &state) {
 void Subscribe(AccountState *state) {
 	auto &changes = state->session->changes();
 	changes.peerUpdates(
-		Data::PeerUpdate::Flag::Name
+		Data::PeerUpdate::Flags(Data::PeerUpdate::Flag::Name)
 	) | rpl::on_next([=](Data::PeerUpdate update) {
 		HandleProfile(*state, update.peer, Data::PeerUpdate::Flag::Name);
 	}, state->lifetime);
 	changes.peerUpdates(
-		Data::PeerUpdate::Flag::Username
+		Data::PeerUpdate::Flags(Data::PeerUpdate::Flag::Username)
 	) | rpl::on_next([=](Data::PeerUpdate update) {
 		HandleProfile(*state, update.peer, Data::PeerUpdate::Flag::Username);
 	}, state->lifetime);
 	changes.peerUpdates(
-		Data::PeerUpdate::Flag::Photo
+		Data::PeerUpdate::Flags(Data::PeerUpdate::Flag::Photo)
 	) | rpl::on_next([=](Data::PeerUpdate update) {
 		HandleProfile(*state, update.peer, Data::PeerUpdate::Flag::Photo);
 	}, state->lifetime);
 	changes.peerUpdates(
-		Data::PeerUpdate::Flag::About
+		Data::PeerUpdate::Flags(Data::PeerUpdate::Flag::About)
 	) | rpl::on_next([=](Data::PeerUpdate update) {
 		HandleProfile(*state, update.peer, Data::PeerUpdate::Flag::About);
 	}, state->lifetime);
 	changes.peerUpdates(
-		Data::PeerUpdate::Flag::ChannelAmIn
+		Data::PeerUpdate::Flags(Data::PeerUpdate::Flag::ChannelAmIn)
 	) | rpl::on_next([=](Data::PeerUpdate update) {
 		HandleMembership(*state, update.peer);
 	}, state->lifetime);
 	changes.peerUpdates(
-		Data::PeerUpdate::Flag::Members
+		Data::PeerUpdate::Flags(Data::PeerUpdate::Flag::Members)
 	) | rpl::on_next([=](Data::PeerUpdate update) {
 		HandleMembership(*state, update.peer);
 	}, state->lifetime);
