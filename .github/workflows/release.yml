@@ -138,7 +138,8 @@ jobs:
         run: |
           set -euo pipefail
           poetry install
-          DEBUG= LTO= poetry run gen_dockerfile > Dockerfile
+          DEBUG= LTO= poetry run gen_dockerfile > Dockerfile.new
+          mv Dockerfile.new Dockerfile
           rm -rf __pycache__
 
       - name: Build build image
