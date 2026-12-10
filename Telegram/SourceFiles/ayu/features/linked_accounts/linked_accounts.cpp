@@ -646,7 +646,7 @@ void RemapReply(ActiveLink *state, FullReplyTo &replyTo) {
 	}
 	for (const auto &[sourceId, mirroredId] : state->mirrored) {
 		if (mirroredId == fakeId) {
-			if (sourceId.messageId.bare < 0) {
+			if (sourceId.msg.bare < 0) {
 				break;
 			}
 			replyTo.messageId = sourceId;

@@ -172,7 +172,7 @@ rpl::lifetime _sessionsLifetime;
 	return (i == _accounts.end()) ? nullptr : i->second.get();
 }
 
-[[nodiscard]] MTP_message MakeLogMessage(
+[[nodiscard]] MTPMessage MakeLogMessage(
 		AccountState &state,
 		MsgId id,
 		TimeId date,
