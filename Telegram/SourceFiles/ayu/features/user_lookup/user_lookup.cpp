@@ -17,7 +17,7 @@
 #include "lang_auto.h"
 #include "main/main_session.h"
 #include "ui/layers/generic_box.h"
-#include "ui/widgets/input_fields.h"
+#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
